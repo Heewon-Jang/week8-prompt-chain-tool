@@ -107,7 +107,7 @@ export default async function ChainPage(props: PageProps<"/chains/[id]">) {
         <AddStepForm chainId={chain.id} />
       </section>
 
-      <GenerateForm chainId={chain.id} disabled={!steps?.length} />
+      <GenerateForm chainId={chain.id} disabled={!steps?.length} stepCount={steps?.length ?? 0} />
 
       <RunHistory runs={runs} responses={(responses ?? []) as ResponseRow[]} media={media} stepNames={stepNames} />
     </div>
