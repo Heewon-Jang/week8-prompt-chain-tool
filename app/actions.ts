@@ -212,7 +212,7 @@ export async function runChain(chainId: number, _prev: FormState, formData: Form
       lastModel = result.model;
     }
   } catch (error) {
-    return fail(`The chain failed: ${(error as Error).message}`);
+    return fail(`The chain failed: ${(error as Error).message} Open the latest run in Run history to see which step broke.`);
   }
 
   const captions = parseCaptions(outputs.at(-1)!);
@@ -247,5 +247,5 @@ export async function runChain(chainId: number, _prev: FormState, formData: Form
   await run.finish(image.id);
 
   revalidatePath(`/chains/${chainId}`);
-  return { message: `Done: ${captions.length} captions.` };
+  return { message: `Done: ${captions.length} captions. See the step-by-step trace in Run history below.` };
 }

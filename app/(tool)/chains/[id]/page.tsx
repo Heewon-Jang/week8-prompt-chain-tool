@@ -1,8 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireSuperadmin } from "@/lib/supabase/server";
-import { formatDateTime, signImageUrls } from "@/lib/data";
+import { signImageUrls } from "@/lib/data";
 import { ChainForm, GenerateForm, StepEditor, AddStepForm } from "./controls";
+import { RunHistory, type ResponseRow, type RunRow } from "./run-history";
+
+const RUN_LIMIT = 20;
 
 // A chain runs several LLM calls in one request; give it room on Vercel.
 export const maxDuration = 300;
@@ -27,33 +30,51 @@ export default async function ChainPage(props: PageProps<"/chains/[id]">) {
     .maybeSingle();
   if (!chain) notFound();
 
-  const [{ data: steps }, { data: runs }] = await Promise.all([
+  const [{ data: steps }, { data: runData }] = await Promise.all([
     supabase
       .from("prompt_chain_steps")
       .select("id, step_order, name, prompt_template, include_image")
       .eq("chain_id", id)
       .order("step_order"),
+    // READ the latest runs, failed ones included, for the run history.
     supabase
       .from("generation_requests")
-      .select("image_id, finished_at")
+      .select("id, status, error, image_id, created_at, finished_at")
       .eq("chain_id", id)
-      .eq("status", "succeeded")
-      .not("image_id", "is", null)
-      .order("id", { ascending: false }),
+      .order("id", { ascending: false })
+      .limit(RUN_LIMIT),
   ]);
+  const runs = (runData ?? []) as RunRow[];
 
-  // READ the media this chain produced.
-  const imageIds = (runs ?? []).map((r) => r.image_id as number);
-  const [{ data: images }, { data: captions }] = imageIds.length
-    ? await Promise.all([
-        supabase.from("images").select("id, storage_path, description").in("id", imageIds),
-        supabase.from("captions").select("id, image_id, text").in("image_id", imageIds).order("id"),
-      ])
-    : [{ data: [] }, { data: [] }];
+  const runIds = runs.map((r) => r.id);
+  const imageIds = runs.filter((r) => r.status === "succeeded" && r.image_id).map((r) => r.image_id as number);
+  const [{ data: responses }, { data: images }, { data: captions }] = await Promise.all([
+    runIds.length
+      ? supabase
+          .from("llm_responses")
+          .select("id, request_id, step_order, model, prompt, response, error, latency_ms")
+          .in("request_id", runIds)
+          .order("step_order")
+      : Promise.resolve({ data: [] }),
+    imageIds.length
+      ? supabase.from("images").select("id, storage_path, description").in("id", imageIds)
+      : Promise.resolve({ data: [] }),
+    imageIds.length
+      ? supabase.from("captions").select("id, image_id, text").in("image_id", imageIds).order("id")
+      : Promise.resolve({ data: [] }),
+  ]);
   const urls = await signImageUrls(supabase, (images ?? []).map((i) => i.storage_path));
-  const media = (runs ?? [])
-    .map((r) => ({ run: r, image: (images ?? []).find((i) => i.id === r.image_id) }))
-    .filter((m) => m.image);
+  const media = new Map(
+    (images ?? []).map((i) => [
+      i.id as number,
+      {
+        url: urls.get(i.storage_path),
+        description: i.description,
+        captions: (captions ?? []).filter((c) => c.image_id === i.id),
+      },
+    ])
+  );
+  const stepNames = new Map((steps ?? []).map((s) => [s.step_order as number, s.name as string]));
 
   return (
     <div className="space-y-8">
@@ -88,44 +109,7 @@ export default async function ChainPage(props: PageProps<"/chains/[id]">) {
 
       <GenerateForm chainId={chain.id} disabled={!steps?.length} />
 
-      <section className="space-y-3">
-        <h2 className="text-lg font-semibold">Media from this chain ({media.length})</h2>
-        <div className="grid gap-4 md:grid-cols-2">
-          {media.map(({ run, image }) => (
-            <article
-              key={image!.id}
-              className="space-y-3 rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900"
-            >
-              {urls.get(image!.storage_path) ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={urls.get(image!.storage_path)}
-                  alt={image!.description ?? ""}
-                  className="aspect-video w-full rounded-lg object-cover"
-                />
-              ) : (
-                <div className="flex aspect-video items-center justify-center rounded-lg bg-gray-100 text-xs text-gray-500 dark:bg-gray-800">
-                  File missing
-                </div>
-              )}
-              <ul className="space-y-1 text-sm">
-                {(captions ?? [])
-                  .filter((c) => c.image_id === image!.id)
-                  .map((c) => (
-                    <li key={c.id} className="rounded bg-gray-50 px-2 py-1 dark:bg-gray-800">
-                      {c.text}
-                    </li>
-                  ))}
-              </ul>
-              <p className="text-xs text-gray-500">
-                Image #{image!.id}
-                {run.finished_at && ` · ${formatDateTime(run.finished_at)}`}
-              </p>
-            </article>
-          ))}
-        </div>
-        {!media.length && <p className="text-sm text-gray-500">Nothing generated with this chain yet.</p>}
-      </section>
+      <RunHistory runs={runs} responses={(responses ?? []) as ResponseRow[]} media={media} stepNames={stepNames} />
     </div>
   );
 }
